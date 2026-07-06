@@ -1,0 +1,391 @@
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro; 
+
+public class PlayerController3 : MonoBehaviour
+{
+    [Header("Hareket Ayarları")]
+    public float walkSpeed = 4f;   
+    public float runSpeed = 7f;    
+    public float jumpForce = 10f;  
+
+    [Header("Yer Kontrol Ayarları")]
+    public Transform groundCheck;
+    public float checkRadius = 0.2f;
+    public LayerMask whatIsGround;
+    private bool isGrounded;
+
+    [Header("Yakın Saldırı (Kombo) Ayarları")]
+    public Transform attackPoint;      
+    public float attackRange = 0.5f;   
+    public LayerMask enemyLayers;      
+    public int attackDamage = 40;  
+    public float attackRate = 0.4f;      
+    public float comboResetTime = 1.0f;  
+    public float damageDelay = 0.2f;   
+    
+    private float nextMeleeTime = 0f;
+    private float lastClickTime = 0f;    
+    private int comboStep = 0;           
+
+    [Header("Uzak Saldırı Ayarları - Mouse1")]
+    public GameObject projectilePrefab; 
+    public Transform firePoint;         
+    public float fireRate = 0.8f;       
+    public float shootDelay = 0.2f;     
+    private float nextFireTime = 0f;
+
+    [Header("Mermi Ayarları")]
+    public int maxAmmo = 5;         
+    public int currentAmmo;         
+    public int reserveAmmo = 5;     
+    public float reloadTime = 1.5f; 
+    private bool isReloading = false; 
+    public TMP_Text ammoText;       
+
+    [Header("Can Ayarları")]
+    public int maxHealth = 100;
+    private int currentHealth;
+    public Slider healthBar; 
+    public bool isDead = false;
+
+    [Header("Coin Ayarları")]
+    public int coinCount = 0;
+    public TMP_Text coinText; 
+
+    [Header("Puan Ayarları")]
+    public int scoreCount = 0;
+    public TMP_Text scoreText; 
+
+    [Header("Ses Ayarları (TERTEMİZ DÖNGÜSEL SÜRÜM)")]
+    public AudioClip hurtSound;      
+    public AudioClip dieSound;       
+    public AudioClip walkStepSound;  
+    public AudioClip runStepSound;   
+    public AudioClip shootSound;     
+    public AudioClip reloadSound;    
+    private AudioSource audioSource; // Boşa çıkan stepTimer ve rate yapıları silindi!
+
+    private Rigidbody2D rb;
+    private Animator anim;
+    private float moveInput;
+    private float currentSpeed;
+    private bool facingRight = true;
+
+    void Start()
+    {
+        rb = GetComponent<Rigidbody2D>();
+        anim = GetComponent<Animator>();
+        audioSource = GetComponent<AudioSource>();
+
+        currentHealth = maxHealth;
+        if(healthBar != null)
+        {
+            healthBar.maxValue = maxHealth;
+            healthBar.value = currentHealth;
+        }
+
+        if (coinText != null) coinText.text = coinCount.ToString();
+
+        currentAmmo = maxAmmo;
+        UpdateAmmoUI();
+
+        if (scoreText != null) scoreText.text = "Puan: " + scoreCount.ToString();
+    }
+
+    void Update()
+    {
+        if (isDead) return; 
+
+        isGrounded = Physics2D.OverlapCircle(groundCheck.position, checkRadius, whatIsGround);
+        moveInput = Input.GetAxisRaw("Horizontal");
+
+        if (Input.GetKey(KeyCode.LeftShift)) currentSpeed = runSpeed; 
+        else currentSpeed = walkSpeed; 
+
+        if (Input.GetKeyDown(KeyCode.Space) && isGrounded)
+        {
+            rb.velocity = Vector2.up * jumpForce;
+        }
+
+        if (Input.GetKeyDown(KeyCode.R))
+        {
+            TryReload();
+        }
+
+        // --- Kombo Mantığı ---
+        if (Time.time - lastClickTime > comboResetTime)
+        {
+            comboStep = 0;
+        }
+
+        if (Input.GetMouseButtonDown(0) && Time.time >= nextMeleeTime && !isReloading) 
+        { 
+            lastClickTime = Time.time;                  
+            nextMeleeTime = Time.time + attackRate;     
+            comboStep++;                                
+
+            if (comboStep == 1)
+            {
+                anim.SetTrigger("Attack1"); 
+                Invoke("PerformMeleeAttack", damageDelay); 
+            }
+            else if (comboStep >= 2)
+            {
+                anim.SetTrigger("Attack1"); 
+                Invoke("PerformMeleeAttack", damageDelay); 
+                comboStep = 0; 
+            }
+        }
+        
+        if (Input.GetMouseButtonDown(1) && Time.time >= nextFireTime && !isReloading)
+        {
+            if (currentAmmo > 0)
+            {
+                nextFireTime = Time.time + fireRate; 
+                anim.SetTrigger("Shot"); 
+                
+                Invoke("Shoot", shootDelay);
+            }
+            else
+            {
+                TryReload();
+            }
+        }
+
+        anim.SetFloat("Speed", Mathf.Abs(moveInput * currentSpeed));
+        anim.SetBool("isJumping", !isGrounded);
+
+        if (moveInput < 0 && facingRight) Flip();
+        else if (moveInput > 0 && !facingRight) Flip();
+
+        HandleFootsteps();
+    }
+
+    void FixedUpdate()
+    {
+        if (isDead) return;
+        rb.velocity = new Vector2(moveInput * currentSpeed, rb.velocity.y);
+    }
+
+    void HandleFootsteps()
+    {
+        if (isGrounded && Mathf.Abs(moveInput) > 0.1f)
+        {
+            bool isRunning = Input.GetKey(KeyCode.LeftShift);
+            AudioClip targetClip = isRunning ? runStepSound : walkStepSound;
+
+            if (audioSource != null && targetClip != null)
+            {
+                if (audioSource.clip == targetClip && audioSource.isPlaying)
+                {
+                    return;
+                }
+
+                audioSource.clip = targetClip;
+                audioSource.loop = true;      
+                audioSource.volume = 0.6f;    
+                audioSource.Play();
+            }
+        }
+        else
+        {
+            if (audioSource != null && audioSource.isPlaying)
+            {
+                if (audioSource.clip == walkStepSound || audioSource.clip == runStepSound)
+                {
+                    audioSource.loop = false;
+                    audioSource.Stop();
+                    audioSource.clip = null; 
+                }
+            }
+        }
+    }
+
+    public void AddAmmo(int amount)
+    {
+        reserveAmmo += amount;
+        UpdateAmmoUI();
+    }
+
+    public void TryReload()
+    {
+        if (isReloading) return;
+        if (currentAmmo >= maxAmmo) return;
+        if (reserveAmmo <= 0) return;
+
+        StartCoroutine(ReloadRoutine());
+    }
+
+    IEnumerator ReloadRoutine()
+    {
+        isReloading = true;
+        anim.SetTrigger("Reload"); 
+
+        if (audioSource != null && reloadSound != null)
+        {
+            audioSource.PlayOneShot(reloadSound, 1f);
+        }
+
+        yield return new WaitForSeconds(reloadTime);
+
+        int ammoNeeded = maxAmmo - currentAmmo;
+        int ammoToLoad = Mathf.Min(ammoNeeded, reserveAmmo);
+
+        currentAmmo += ammoToLoad;
+        reserveAmmo -= ammoToLoad;
+
+        UpdateAmmoUI();
+        isReloading = false;
+    }
+
+    void UpdateAmmoUI()
+    {
+        if (ammoText != null) ammoText.text = currentAmmo + "/" + reserveAmmo;
+    }
+
+    public void TakeDamage(int damage)
+    {
+        if (isDead) return;
+
+        currentHealth -= damage;
+        if(healthBar != null) healthBar.value = currentHealth; 
+
+        if (currentHealth <= 0) Die();
+        else
+        {
+            if (audioSource != null && hurtSound != null)
+            {
+                audioSource.PlayOneShot(hurtSound);
+            }
+            anim.SetTrigger("Hurt"); 
+        }
+    }
+
+    public void Heal(int amount)
+    {
+        if (isDead) return;
+        currentHealth += amount;
+        if (currentHealth > maxHealth) currentHealth = maxHealth;
+        if (healthBar != null) healthBar.value = currentHealth;
+    }
+
+    void Die()
+    {
+        isDead = true;
+        anim.SetBool("isDead", true);
+        rb.velocity = Vector2.zero; 
+
+        if (audioSource != null && dieSound != null)
+        {
+            audioSource.PlayOneShot(dieSound);
+        }
+
+        this.enabled = false; 
+        Invoke("CallGameOver", 1.5f);
+        Destroy(gameObject, 2f); 
+    }
+
+    void CallGameOver()
+    {
+        LevelManager levelManager = FindObjectOfType<LevelManager>();
+        if (levelManager != null)
+        {
+            levelManager.ShowGameOver();
+        }
+        else 
+        {
+            CustomArenaManager arenaManager = FindObjectOfType<CustomArenaManager>();
+            if (arenaManager != null) arenaManager.OyuncuOldu();
+        }
+    }
+
+    void Flip()
+    {
+        facingRight = !facingRight;
+        Vector3 scaler = transform.localScale;
+        scaler.x *= -1;
+        transform.localScale = scaler;
+    }
+
+    void PerformMeleeAttack()
+    {
+        if (isDead) return; 
+
+        Collider2D[] hitEnemies = Physics2D.OverlapCircleAll(attackPoint.position, attackRange, enemyLayers);
+        
+        foreach(Collider2D enemy in hitEnemies)
+        {
+            EnemyController normalEnemy = enemy.GetComponent<EnemyController>();
+            if (normalEnemy != null)
+            {
+                normalEnemy.TakeDamage(attackDamage, true);
+                continue; 
+            }
+
+            BossLevel1Controller boss1 = enemy.GetComponent<BossLevel1Controller>();
+            if (boss1 != null)
+            {
+                boss1.TakeDamage(attackDamage);
+                continue; 
+            }
+
+            BossLevel2Controller boss2 = enemy.GetComponent<BossLevel2Controller>();
+            if (boss2 != null)
+            {
+                boss2.TakeDamage(attackDamage);
+                continue; 
+            }
+
+            BossLevel3Controller boss3 = enemy.GetComponent<BossLevel3Controller>();
+            if (boss3 != null)
+            {
+                boss3.TakeDamage(attackDamage);
+                continue; 
+            }
+        }
+    }
+    
+    void Shoot()
+    {
+        if (projectilePrefab != null && firePoint != null)
+        {
+            if (audioSource != null && shootSound != null)
+            {
+                audioSource.PlayOneShot(shootSound, 1f);
+            }
+
+            Quaternion bulletBaseRotation = facingRight ? Quaternion.identity : Quaternion.Euler(0, 0, 180f);
+            Instantiate(projectilePrefab, firePoint.position, bulletBaseRotation);
+
+            currentAmmo--; 
+            UpdateAmmoUI();
+
+            if (currentAmmo <= 0)
+            {
+                TryReload();
+            }
+        }
+    }
+
+    public void AddCoin()
+    {
+        coinCount++; 
+        if (coinText != null) coinText.text = coinCount.ToString(); 
+    }
+
+    public void AddScore(int amount)
+    {
+        scoreCount += amount; 
+        if (scoreText != null) scoreText.text = "Puan: " + scoreCount.ToString(); 
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        if (attackPoint == null) return;
+        Gizmos.color = Color.red;
+        Gizmos.DrawWireSphere(attackPoint.position, attackRange);
+    }
+}
